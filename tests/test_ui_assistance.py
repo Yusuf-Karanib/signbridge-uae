@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from signbridge.agent import ReceptionAgent
 from signbridge.assistance import AssistanceStage
@@ -242,6 +242,75 @@ class AssistanceUiTests(unittest.TestCase):
         self.assertEqual(reopened.visitor_outcome, VisitorOutcome.NEEDS_HELP)
         self.assertIn("reopened", window.assistance_feedback.lower())
         window.close()
+
+    def test_repeat_and_multiple_requests_keep_each_guest_check_reachable(self) -> None:
+        window = self._window()
+        self.addCleanup(window.close)
+        def request(sign, option):
+            window.assist_manual_sign.setCurrentIndex(window.assist_manual_sign.findData(sign))
+            window.assist_use_manual_button.click()
+            window.assist_confirm_sign_button.click()
+            choice = next(b for b in window.assist_followup_buttons
+                          if b.property("assistance_option_id") == option and not b.isHidden())
+            choice.click()
+            window.assist_send_button.click()
+
+        with patch.object(window.speech, "speak"):
+            request("help", "interpreter")
+            first = window.assistance_action_results[-1].task_id
+            window.assist_continue_button.click()
+            window.staff_task_table.selectRow(0)
+            window.staff_reply_text.setText("I have your interpreter request.")
+            window.staff_reply_button.click()
+            self.assertEqual(window.assistance_session.stage, AssistanceStage.READY)
+            self.assertEqual(window.assistance_session.turns[-1].task_id, first)
+            request("help", "hotel_check_in")
+            second = window.assistance_action_results[-1].task_id
+            window.assist_continue_button.click()
+            request("again", "show_again")
+        self.assertIn("I have your interpreter request.", window.assist_action_message.text())
+        for _ in range(2):
+            window.staff_task_table.selectRow(0)
+            window.staff_complete_button.click()
+        self.assertFalse(window.assist_resolved_button.isHidden())
+        self.assertIn(first, window.assist_visitor_prompt.text())
+        window.assist_resolved_button.click()
+        self.assertEqual(window.reception_agent.task_store.get(first).outcome, TaskOutcome.SUCCESS)
+        self.assertIn(second, window.assist_visitor_prompt.text())
+        window.assist_resolved_button.click()
+        self.assertEqual(window.reception_agent.task_store.get(second).outcome, TaskOutcome.UNREVIEWED)
+        window.assist_next_check_button.click()
+        window.assist_needs_help_button.click()
+        self.assertEqual(window.reception_agent.task_store.get(second).status, TaskStatus.ACCEPTED)
+        self.assertTrue(window.assist_resolved_button.isHidden())
+        window.assist_complete_button.click()
+        window.staff_task_table.selectRow(0)
+        window.staff_complete_button.click()
+        self.assertTrue(window.assist_resolved_button.isHidden())
+        self.assertEqual(window.assist_visitor_prompt.text(), "")
+
+    def test_reset_and_confirmed_history_clear_remove_reply_text_from_editors(self) -> None:
+        window = self._window()
+        self.addCleanup(window.close)
+        window.assist_staff_reply.setText("Draft for the previous guest")
+        window.demo_mode_button.click()
+        self.assertEqual(window.assist_staff_reply.text(), "")
+        with patch.object(window.speech, "speak"):
+            window.assist_use_manual_button.click()
+            window.assist_confirm_sign_button.click()
+            window.assist_followup_buttons[0].click()
+            window.assist_send_button.click()
+        window.staff_task_table.selectRow(0)
+        window.staff_reply_text.setText("Private staff reply")
+        window.staff_reply_button.click()
+        window.assist_staff_reply.setText("Private guest draft")
+        self.assertEqual(window.staff_task_table.rowCount(), 1)
+        with patch("signbridge.ui.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            window.staff_clear_history_button.click()
+        self.assertEqual(window.staff_task_table.rowCount(), 0)
+        self.assertEqual(window.assist_staff_reply.text(), "")
+        self.assertEqual(window.staff_reply_text.text(), "")
+        self.assertEqual(window.assist_conversation_list.count(), 0)
 
     def test_competition_demo_hides_setup_and_experiment_tabs(self) -> None:
         window = self._window()

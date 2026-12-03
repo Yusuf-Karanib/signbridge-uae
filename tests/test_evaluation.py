@@ -1,5 +1,6 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import json
 import unittest
 
 from signbridge.config import UNKNOWN_LABEL
@@ -7,6 +8,25 @@ from signbridge.evaluation import EvaluationStore
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_legacy_failed_capture_is_retained_but_has_no_prediction_or_timing(self) -> None:
+        with TemporaryDirectory() as temp:
+            store = EvaluationStore(Path(temp))
+            common = dict(language="asl", person_id="tester", expected_label=UNKNOWN_LABEL,
+                          predicted_label="hello", accepted=False, confidence=0.4, margin=0.1,
+                          condition="Dim", model_created_at="model-a", processing_ms=10.0)
+            store.save_attempt(**common)
+            path = store.save_attempt(**common)
+            legacy = json.loads(path.read_text(encoding="utf-8"))
+            legacy.update(version=2, capture_failed=True, processing_ms=300.0, hand_presence_ratio=0.0)
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            report = store.summary("asl", ("hello",), "model-a")
+            self.assertEqual(report["attempts"], 2)
+            self.assertEqual(report["unknown_rejection"], 0.5)
+            self.assertEqual(report["average_processing_ms"], 10.0)
+            self.assertEqual(report["by_condition"]["Dim"]["accuracy"], 0.5)
+            self.assertEqual(report["by_condition"]["Dim"]["unknown_rejection"], 0.5)
+            self.assertEqual(report["low_visibility_attempts"], 0)
+
     def test_final_test_summary_is_separate_by_model(self) -> None:
         with TemporaryDirectory() as temp:
             store = EvaluationStore(Path(temp))

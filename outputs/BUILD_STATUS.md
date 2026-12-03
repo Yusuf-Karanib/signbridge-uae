@@ -1,6 +1,7 @@
 # SignBridge UAE build status
 
-Review began 25 October; final verification completed 26 October 2026. See `docs/REVIEW_2026_10_25.md`.
+For the 3 December model check and current demo instructions, see [the README](../README.md#demo-readiness-on-3-december-2026).
+The following is the 26 October 2026 build snapshot. See `docs/REVIEW_2026_10_25.md`.
 
 ## Software built and tested
 

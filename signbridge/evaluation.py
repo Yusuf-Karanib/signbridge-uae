@@ -17,18 +17,26 @@ class EvaluationAttempt:
     language: str
     expected_label: str
     person_id: str
-    predicted_label: str
+    predicted_label: str | None
     accepted: bool
-    confidence: float
-    margin: float
+    confidence: float | None
+    margin: float | None
     model_created_at: str
     condition: str
-    processing_ms: float
+    processing_ms: float | None
     captured_at: str
     capture_source: str = "live_camera"
     video_sha256: str = ""
     hand_presence_ratio: float | None = None
     capture_failed: bool = False
+
+    @property
+    def correct(self) -> bool:
+        if self.capture_failed:
+            return False
+        if self.expected_label == UNKNOWN_LABEL:
+            return not self.accepted
+        return self.accepted and self.predicted_label == self.expected_label
 
 
 class EvaluationStore:
@@ -45,13 +53,13 @@ class EvaluationStore:
         language: str,
         expected_label: str,
         person_id: str,
-        predicted_label: str,
+        predicted_label: str | None,
         accepted: bool,
-        confidence: float,
-        margin: float,
+        confidence: float | None,
+        margin: float | None,
         model_created_at: str,
         condition: str,
-        processing_ms: float,
+        processing_ms: float | None,
         capture_source: str = "live_camera",
         video_sha256: str = "",
         hand_presence_ratio: float | None = None,
@@ -61,22 +69,26 @@ class EvaluationStore:
         expected_label = DatasetStore.safe_component(expected_label)
         person_id = DatasetStore.safe_component(person_id)
         captured_at = datetime.now(timezone.utc)
+        if not capture_failed and (
+            predicted_label is None or confidence is None or margin is None or processing_ms is None
+        ):
+            raise ValueError("A completed test must include the model result and processing time.")
         payload = {
-            "version": 2,
+            "version": 3,
             "language": language,
             "expected_label": expected_label,
             "person_id": person_id,
-            "predicted_label": str(predicted_label),
-            "accepted": bool(accepted),
-            "confidence": float(confidence),
-            "margin": float(margin),
+            "predicted_label": None if capture_failed else predicted_label,
+            "accepted": bool(accepted) and not capture_failed,
+            "confidence": None if capture_failed else confidence,
+            "margin": None if capture_failed else margin,
             "model_created_at": str(model_created_at),
             "condition": str(condition).strip() or "Normal indoor",
-            "processing_ms": float(processing_ms),
+            "processing_ms": None if capture_failed else processing_ms,
             "captured_at": captured_at.isoformat(),
             "capture_source": str(capture_source),
             "video_sha256": str(video_sha256),
-            "hand_presence_ratio": hand_presence_ratio,
+            "hand_presence_ratio": None if capture_failed else hand_presence_ratio,
             "capture_failed": bool(capture_failed),
         }
         destination = self.directory / language
@@ -107,23 +119,28 @@ class EvaluationStore:
                     continue
                 if model_created_at and payload.get("model_created_at") != model_created_at:
                     continue
+                # Older versions ran the classifier on invented zero frames after capture failed.
+                capture_failed = bool(payload.get("capture_failed", False))
+                processing_ms = payload.get("processing_ms")
                 attempts.append(
                     EvaluationAttempt(
                         language=str(payload["language"]),
                         expected_label=str(payload["expected_label"]),
                         person_id=str(payload["person_id"]),
-                        predicted_label=str(payload["predicted_label"]),
-                        accepted=bool(payload["accepted"]),
-                        confidence=float(payload["confidence"]),
-                        margin=float(payload["margin"]),
+                        predicted_label=None if capture_failed else str(payload["predicted_label"]),
+                        accepted=bool(payload["accepted"]) and not capture_failed,
+                        confidence=None if capture_failed else float(payload["confidence"]),
+                        margin=None if capture_failed else float(payload["margin"]),
                         model_created_at=str(payload["model_created_at"]),
                         condition=str(payload.get("condition", "Normal indoor")),
-                        processing_ms=float(payload.get("processing_ms", 0.0)),
+                        processing_ms=(
+                            None if capture_failed or processing_ms is None else float(processing_ms)
+                        ),
                         captured_at=str(payload["captured_at"]),
                         capture_source=str(payload.get("capture_source", "live_camera")),
                         video_sha256=str(payload.get("video_sha256", "")),
-                        hand_presence_ratio=payload.get("hand_presence_ratio"),
-                        capture_failed=bool(payload.get("capture_failed", False)),
+                        hand_presence_ratio=None if capture_failed else payload.get("hand_presence_ratio"),
+                        capture_failed=capture_failed,
                     )
                 )
             except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
@@ -183,10 +200,7 @@ class EvaluationStore:
             matching = [attempt for attempt in supported if attempt.expected_label == label]
             label_attempts[label] = len(matching)
             if matching:
-                correct = sum(
-                    attempt.accepted and attempt.predicted_label == label
-                    for attempt in matching
-                )
+                correct = sum(attempt.correct for attempt in matching)
                 per_sign_recall[label] = correct / len(matching)
             else:
                 per_sign_recall[label] = None
@@ -199,22 +213,9 @@ class EvaluationStore:
             if len(measured_recalls) == len(labels) and measured_recalls
             else None
         )
-        accepted_correct = sum(
-            attempt.expected_label != UNKNOWN_LABEL
-            and attempt.predicted_label == attempt.expected_label
-            for attempt in accepted
-        )
-        overall_correct = sum(
-            (
-                attempt.expected_label == UNKNOWN_LABEL and not attempt.accepted
-            )
-            or (
-                attempt.expected_label != UNKNOWN_LABEL
-                and attempt.accepted
-                and attempt.predicted_label == attempt.expected_label
-            )
-            for attempt in attempts
-        )
+        accepted_correct = sum(attempt.correct for attempt in accepted)
+        overall_correct = sum(attempt.correct for attempt in attempts)
+        timings = [attempt.processing_ms for attempt in attempts if attempt.processing_ms is not None]
         by_condition = {}
         for condition in sorted({attempt.condition for attempt in attempts}):
             matching = [
@@ -230,25 +231,11 @@ class EvaluationStore:
                 for attempt in matching
                 if attempt.expected_label == UNKNOWN_LABEL
             ]
-            correct = sum(
-                (
-                    attempt.expected_label == UNKNOWN_LABEL
-                    and not attempt.accepted
-                )
-                or (
-                    attempt.expected_label != UNKNOWN_LABEL
-                    and attempt.accepted
-                    and attempt.predicted_label == attempt.expected_label
-                )
-                for attempt in matching
-            )
-            supported_correct = sum(
-                attempt.accepted
-                and attempt.predicted_label == attempt.expected_label
-                for attempt in supported_matching
-            )
+            correct = sum(attempt.correct for attempt in matching)
+            supported_correct = sum(attempt.correct for attempt in supported_matching)
             by_condition[condition] = {
                 "attempts": len(matching),
+                "capture_failures": sum(attempt.capture_failed for attempt in matching),
                 "accuracy": correct / len(matching),
                 "supported_accuracy": (
                     supported_correct / len(supported_matching)
@@ -256,7 +243,7 @@ class EvaluationStore:
                     else None
                 ),
                 "unknown_rejection": (
-                    sum(not attempt.accepted for attempt in unknown_matching)
+                    sum(attempt.correct for attempt in unknown_matching)
                     / len(unknown_matching)
                     if unknown_matching
                     else None
@@ -288,15 +275,11 @@ class EvaluationStore:
             ),
             "unknown_attempts": len(unknown),
             "unknown_rejection": (
-                sum(not attempt.accepted for attempt in unknown) / len(unknown)
+                sum(attempt.correct for attempt in unknown) / len(unknown)
                 if unknown
                 else None
             ),
-            "average_processing_ms": (
-                float(np.mean([attempt.processing_ms for attempt in attempts]))
-                if attempts
-                else None
-            ),
+            "average_processing_ms": float(np.mean(timings)) if timings else None,
             "by_condition": by_condition,
         }
 

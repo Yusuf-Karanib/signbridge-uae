@@ -11,7 +11,7 @@ import numpy as np
 from mediapipe.tasks.python import vision
 from mediapipe.tasks.python.core.base_options import BaseOptions
 
-from signbridge.config import HOLISTIC_MODEL_PATH
+from signbridge.config import HOLISTIC_MODEL_PATH, MIN_PROCESSED_FRAMES
 from signbridge.landmarks import extract_frame_features, resample_sequence
 
 
@@ -19,7 +19,6 @@ ALLOWED_VIDEO_EXTENSIONS = {".avi", ".m4v", ".mkv", ".mov", ".mp4", ".webm"}
 MAX_VIDEO_BYTES = 250 * 1024 * 1024
 MAX_VIDEO_SECONDS = 12.0
 TARGET_PROCESSING_FPS = 15.0
-MIN_PROCESSED_FRAMES = 6
 
 
 @dataclass(frozen=True)

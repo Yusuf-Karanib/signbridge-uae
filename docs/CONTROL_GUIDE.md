@@ -5,6 +5,7 @@ This is the short guide for operating the current version.
 ## 1. Start the app
 
 Double-click `Start SignBridge.vbs`. PowerShell is needed only for the one-time setup.
+If SignBridge is already open, switch to its taskbar window. One window owns the local staff queue.
 
 ## 2. Choose the camera
 
@@ -25,6 +26,10 @@ Therefore, use **0** for the built-in camera. Choosing 1 or 2 cannot improve cam
 If the picture is correct, leave it on 0. If it is black, unavailable or shows the wrong camera, try 1 and press **Restart**. Then try 2 only if needed. Changing the number does not delete training data.
 
 The status below the picture shows the actual resolution and speed. The new version requests 1280×720, but the webcam may choose a lower resolution if that is all it supports.
+
+Wait for **Signing…** before starting. Each live clip needs at least six processed frames
+covering at least half of the recording time. If you see **Too few frames**, try again or
+use **Use selected sign**. Recording becomes available again when a clear camera frame returns.
 
 ### Important result from this laptop
 
@@ -59,6 +64,10 @@ Restart Windows after a driver update, then open SignBridge. A successful fix wi
 8. Staff can type a reply and press **Show reply**.
 9. Press **Continue with another sign** to keep the earlier reply in memory.
 10. Press **End and clear signer session** before the next person uses the app. This clears the conversation but leaves the task outcome under staff control.
+
+If staff delivers several requests, read the ticket number and title before answering.
+Press **Review next delivered request** to check the next one. You can ask staff to
+repeat a reply and still return to a delivered ticket.
 
 Press **Competition demo** to hide setup and experimental tabs during a presentation. It accepts only `Help`, followed by hotel check-in assistance, a room/hotel service request or an interpreter request. Press **Show setup tools** to restore the broader prototype controls.
 

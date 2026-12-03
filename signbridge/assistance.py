@@ -24,6 +24,7 @@ class ConversationTurn:
     speaker: str
     text: str
     locale: str
+    task_id: str | None = None
 
 
 COMPETITION_ACTION_IDS = frozenset(
@@ -213,13 +214,16 @@ class AssistanceSession:
         self.stage = AssistanceStage.WAITING_REPLY
         return turn
 
-    def add_staff_reply(self, text: str, locale: str) -> ConversationTurn:
-        if self.stage != AssistanceStage.WAITING_REPLY:
+    def add_staff_reply(
+        self, text: str, locale: str, *, task_id: str | None = None
+    ) -> ConversationTurn:
+        # A reply to this guest's earlier ticket may arrive during a later turn.
+        if not self.turns or (task_id is None and self.stage != AssistanceStage.WAITING_REPLY):
             raise ValueError("Send a confirmed request before adding a staff reply")
         clean_text = text.strip()
         if not clean_text:
             raise ValueError("Enter the staff reply first")
-        turn = ConversationTurn(speaker="Staff", text=clean_text, locale=locale)
+        turn = ConversationTurn(speaker="Staff", text=clean_text, locale=locale, task_id=task_id)
         self.turns.append(turn)
         return turn
 

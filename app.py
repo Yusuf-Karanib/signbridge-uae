@@ -38,25 +38,41 @@ def _report_uncaught_error(
 
 def main() -> int:
     try:
-        from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QLockFile, QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox
 
-        from signbridge.config import ensure_project_directories
+        from signbridge.config import DATA_DIR, ensure_project_directories
         from signbridge.ui import MainWindow
 
         ensure_project_directories()
-        app = QApplication(sys.argv)
+        app = QApplication.instance() or QApplication(sys.argv)
         app.setApplicationName("SignBridge UAE")
         app.setOrganizationName("SignBridge UAE")
-        window = MainWindow()
-        screen = app.primaryScreen()
-        if screen is not None:
-            available = screen.availableGeometry()
-            window.move(available.center() - window.rect().center())
-        window.show()
-        QTimer.singleShot(0, window.raise_)
-        QTimer.singleShot(0, window.activateWindow)
-        return app.exec()
+        # Each window keeps its own copy of the staff queue in memory. Hold the
+        # lock for the entire event loop, before opening any participant stores.
+        lock = QLockFile(str(DATA_DIR / "signbridge.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            if lock.error() == QLockFile.LockError.LockFailedError:
+                QMessageBox.information(
+                    None, "SignBridge is already open",
+                    "Switch to the open SignBridge window using the taskbar.",
+                )
+                return 0
+            raise OSError("SignBridge could not lock its local data folder.")
+
+        try:
+            window = MainWindow()
+            screen = app.primaryScreen()
+            if screen is not None:
+                available = screen.availableGeometry()
+                window.move(available.center() - window.rect().center())
+            window.show()
+            QTimer.singleShot(0, window.raise_)
+            QTimer.singleShot(0, window.activateWindow)
+            return app.exec()
+        finally:
+            lock.unlock()
     except Exception:
         _report_uncaught_error(*sys.exc_info())
         return 1

@@ -14,9 +14,22 @@ For the bounded championship scope and demonstration, read
 `docs/COMPETITION_GUIDE.md`.
 For the current startup-programme sequence and application readiness gates, read
 `docs/STARTUP_PROGRAMME_ROADMAP.md`.
-The latest technical review and exact changes are in `docs/REVIEW_2026_10_25.md`.
-After this update, retrain the ASL model once to use the corrected confidence
-training. Your existing samples are kept.
+The October model review is in `docs/REVIEW_2026_10_25.md`.
+
+## Demo readiness on 3 December 2026
+
+The desk workflow can be rehearsed now. Open **Competition demo**, choose **Help** manually,
+confirm the interpreter request, and switch to **Staff desk**. After staff marks it delivered,
+the guest can confirm the specific ticket or ask for more help. A second launch directs you
+to the already-open app.
+
+The local ASL model has been retrained on 108 recordings from one person. In a separate
+practice check we held back the last fifth of each class, with at least one recording per
+class. Of 19 supported signs, the model accepted five correctly, all **Again**, and rejected
+14, including the only **Help**. It also rejected one no-sign recording. The installed model
+then trained on all 108. Testing with a new signer is still outstanding. For now, use the
+manual fallback when demonstrating an interpreter request. The shared source package requires
+local training for camera recognition.
 
 ## Start it
 

@@ -21,6 +21,7 @@ from signbridge.config import (
     COUNTDOWN_SECONDS,
     GESTURE_MODEL_PATH,
     HOLISTIC_MODEL_PATH,
+    MIN_PROCESSED_FRAMES,
 )
 from signbridge.landmarks import (
     draw_hand_points_overlay,
@@ -150,7 +151,6 @@ class CameraWorker(QThread):
         self._stop_event = threading.Event()
         self._state_lock = threading.Lock()
         self._capture_request: dict | None = None
-        self._last_countdown_value: int | None = None
 
     def request_capture(self, context: dict) -> bool:
         with self._state_lock:
@@ -162,10 +162,10 @@ class CameraWorker(QThread):
                 "countdown_end": now + COUNTDOWN_SECONDS,
                 "capture_end": now + COUNTDOWN_SECONDS + CAPTURE_SECONDS,
                 "frames": [],
+                "frame_times": [],
                 "hand_frames": 0,
-                "started": False,
+                "last_state": None,
             }
-            self._last_countdown_value = None
         return True
 
     def cancel_capture(self) -> None:
@@ -176,14 +176,31 @@ class CameraWorker(QThread):
         if request is not None:
             self.capture_failed.emit(request["context"], "Recording was cancelled.")
 
-    def _expire_capture(self) -> None:
-        """Recover even when the asynchronous tracker stops returning results."""
+    def _update_capture_clock(self) -> None:
+        """Guide the signer using the camera clock even if tracking falls behind."""
+        now = time.monotonic()
         with self._state_lock:
             request = self._capture_request
-            if request is None or time.monotonic() < request["capture_end"] + 3.0:
+            if request is None:
                 return
-            self._capture_request = None
-        self.capture_failed.emit(request["context"], "Hand tracking did not finish the recording.")
+            if now < request["countdown_end"]:
+                seconds = math.ceil(request["countdown_end"] - now)
+                state = (f"Get ready: {seconds}", 0)
+            elif now < request["capture_end"]:
+                elapsed = now - request["countdown_end"]
+                state = ("Signing…", int(100 * elapsed / CAPTURE_SECONDS))
+            elif now < request["capture_end"] + 3.0:
+                state = ("Finishing recording…", 100)
+            else:
+                self._capture_request = None
+                state = None
+            if state is not None and state == request["last_state"]:
+                return
+            request["last_state"] = state
+        if state is None:
+            self.capture_failed.emit(request["context"], "Hand tracking did not finish the recording.")
+        else:
+            self.capture_state.emit(*state)
 
     def _capture_is_pending(self) -> bool:
         with self._state_lock:
@@ -197,7 +214,6 @@ class CameraWorker(QThread):
             self.camera_index = max(0, int(camera_index))
         with self._state_lock:
             self._capture_request = None
-            self._last_countdown_value = None
         self._stop_event.clear()
         self.start()
         return True
@@ -220,53 +236,39 @@ class CameraWorker(QThread):
             camera.release()
         return cv2.VideoCapture(index), "automatic backend"
 
-    def _advance_capture(self, feature: np.ndarray, hand_present: bool) -> None:
-        completed: tuple[np.ndarray, dict, dict] | None = None
-        failed_context: dict | None = None
-        state_to_emit: tuple[str, int] | None = None
+    def _advance_capture(
+        self, feature: np.ndarray, hand_present: bool, captured_at: float
+    ) -> None:
         with self._state_lock:
             request = self._capture_request
-            if request is None:
+            if request is None or captured_at < request["countdown_end"]:
                 return
-            now = time.monotonic()
-            if now < request["countdown_end"]:
-                seconds = max(1, math.ceil(request["countdown_end"] - now))
-                if seconds != self._last_countdown_value:
-                    self._last_countdown_value = seconds
-                    state_to_emit = (f"Get ready: {seconds}", 0)
-            elif now < request["capture_end"]:
-                request["started"] = True
+            frame_times = request["frame_times"]
+            if captured_at < request["capture_end"]:
+                if frame_times and captured_at <= frame_times[-1]:
+                    return
+                frame_times.append(captured_at)
                 request["frames"].append(feature)
-                if hand_present:
-                    request["hand_frames"] += 1
-                elapsed = CAPTURE_SECONDS - (request["capture_end"] - now)
-                progress = int(max(0.0, min(1.0, elapsed / CAPTURE_SECONDS)) * 100)
-                state_to_emit = ("Signing…", progress)
-            else:
-                frames = request["frames"]
-                context = request["context"]
-                hand_frames = request["hand_frames"]
-                self._capture_request = None
-                self._last_countdown_value = None
-                if frames:
-                    sequence = resample_sequence(frames)
-                    quality = {
-                        "processed_frames": len(frames),
-                        "hand_frames": hand_frames,
-                        "hand_presence_ratio": hand_frames / len(frames),
-                    }
-                    completed = (sequence, context, quality)
-                else:
-                    state_to_emit = ("No frames captured. Try again.", 0)
-                    failed_context = context
+                request["hand_frames"] += int(hand_present)
+                return
+            self._capture_request = None
 
-        if state_to_emit:
-            self.capture_state.emit(*state_to_emit)
-        if completed:
-            self.capture_state.emit("Capture complete", 100)
-            self.sequence_ready.emit(*completed)
-        if failed_context is not None:
-            self.capture_failed.emit(failed_context, "No usable camera frames were captured.")
+        frames = request["frames"]
+        tracked_seconds = frame_times[-1] - frame_times[0] if frame_times else 0.0
+        if len(frames) < MIN_PROCESSED_FRAMES or tracked_seconds < CAPTURE_SECONDS / 2:
+            self.capture_failed.emit(
+                request["context"],
+                "Too few frames across the sign. Try again or use a clearer camera connection.",
+            )
+            return
+        sequence = resample_sequence(frames)
+        self.capture_state.emit("Capture complete", 100)
+        self.sequence_ready.emit(sequence, request["context"], {
+            "processed_frames": len(frames),
+            "hand_frames": request["hand_frames"],
+            "hand_presence_ratio": request["hand_frames"] / len(frames),
+            "tracked_seconds": tracked_seconds,
+        })
 
     def run(self) -> None:
         missing_models = [
@@ -293,13 +295,12 @@ class CameraWorker(QThread):
         # laptop's camera exposes YUY2/RGB24 only, while other webcams may use
         # MJPEG. Forcing the wrong encoding can produce colored noise.
         configure_camera(camera)
-        capture_width = max(1, int(camera.get(cv2.CAP_PROP_FRAME_WIDTH)))
-        capture_height = max(1, int(camera.get(cv2.CAP_PROP_FRAME_HEIGHT)))
 
         last_preview = 0.0
         metric_started = time.monotonic()
-        source_frames = 0
-        corrupted_frames = 0
+        preview_frames = 0
+        bad_frames = 0
+        stream_ready = False
         reconnect_attempts = 0
         hand_tracking_frames = 0
         hand_tracking_latency_ms = 0.0
@@ -356,13 +357,13 @@ class CameraWorker(QThread):
                 self.camera_status.emit(f"Hand tracking stopped: {exc}", False)
 
         def handle_holistic_result(
-            result: object, _output_image: mp.Image, _timestamp_ms: int
+            result: object, _output_image: mp.Image, timestamp_ms: int
         ) -> None:
             if self._stop_event.is_set():
                 return
             try:
                 feature, hand_present = extract_frame_features(result)
-                self._advance_capture(feature, hand_present)
+                self._advance_capture(feature, hand_present, timestamp_ms / 1000.0)
             except Exception as exc:
                 callback_failed.set()
                 self.camera_status.emit(f"Sign capture stopped: {exc}", False)
@@ -402,32 +403,28 @@ class CameraWorker(QThread):
                     holistic_options
                 ) as holistic_landmarker,
             ):
-                self.camera_status.emit(
-                    f"Camera {self.camera_index} ready • {backend_name}", True
-                )
                 while not self._stop_event.is_set() and not callback_failed.is_set():
-                    self._expire_capture()
+                    self._update_capture_clock()
                     ok, frame = camera.read()
-                    if not ok:
-                        self.camera_status.emit("Camera frame was lost.", False)
-                        time.sleep(0.1)
-                        continue
-                    if is_corrupted_camera_frame(frame):
-                        corrupted_frames += 1
-                        if corrupted_frames < 3:
-                            self.performance_status.emit(
-                                "Ignoring a broken camera frame…"
-                            )
+                    now = time.monotonic()
+                    if not ok or frame is None or is_corrupted_camera_frame(frame):
+                        bad_frames += 1
+                        if bad_frames == 1 and reconnect_attempts == 0:
+                            self.camera_status.emit("Camera signal lost. Waiting for a clear frame…", False)
+                        stream_ready = False
+                        if bad_frames < 3:
+                            if not ok:
+                                time.sleep(0.1)
                             continue
                         reconnect_attempts += 1
                         if reconnect_attempts > 3:
                             self.camera_status.emit(
-                                "Camera kept sending corrupted frames. Close other camera apps, then press Restart.",
+                                "Camera kept losing frames. Close other camera apps, then press Restart.",
                                 False,
                             )
                             break
                         self.performance_status.emit(
-                            f"Camera sent corrupted frames • reconnecting ({reconnect_attempts}/3)…"
+                            f"Camera signal lost • reconnecting ({reconnect_attempts}/3)…"
                         )
                         camera.release()
                         time.sleep(0.5)
@@ -439,12 +436,13 @@ class CameraWorker(QThread):
                             )
                             break
                         configure_camera(camera)
-                        corrupted_frames = 0
+                        bad_frames = 0
                         continue
-                    corrupted_frames = 0
+                    if not stream_ready:
+                        self.camera_status.emit(f"Camera {self.camera_index} ready • {backend_name}", True)
+                        stream_ready = True
+                    bad_frames = 0
                     reconnect_attempts = 0
-                    now = time.monotonic()
-                    source_frames += 1
                     capture_height, capture_width = frame.shape[:2]
 
                     # Keep the visible video independent from MediaPipe. The
@@ -459,13 +457,14 @@ class CameraWorker(QThread):
                         display = prepare_preview_frame(frame, hands_for_preview)
                         self.frame_ready.emit(cv2.flip(display, 1))
                         last_preview = now
+                        preview_frames += 1
 
                     tracking_frame = resize_for_tracking(frame)
                     rgb = cv2.cvtColor(tracking_frame, cv2.COLOR_BGR2RGB)
                     rgb = np.ascontiguousarray(rgb)
-                    timestamp = int(time.monotonic() * 1000)
+                    timestamp = int(now * 1000)
                     if timestamp <= last_timestamp:
-                        timestamp = last_timestamp + 1
+                        continue
                     last_timestamp = timestamp
                     mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
                     gesture_recognizer.recognize_async(mp_image, timestamp)
@@ -479,7 +478,7 @@ class CameraWorker(QThread):
                             latency_total = hand_tracking_latency_ms
                             hand_tracking_frames = 0
                             hand_tracking_latency_ms = 0.0
-                        preview_fps = source_frames / metric_elapsed
+                        preview_fps = preview_frames / metric_elapsed
                         tracking_fps = tracked / metric_elapsed
                         average_latency = latency_total / max(1, tracked)
                         resolution_warning = camera_resolution_warning(
@@ -505,7 +504,7 @@ class CameraWorker(QThread):
                             )
                         self.performance_status.emit(status)
                         metric_started = now
-                        source_frames = 0
+                        preview_frames = 0
         except Exception as exc:  # Camera failures must be shown in the UI.
             self.camera_status.emit(f"Camera processing stopped: {exc}", False)
         finally:

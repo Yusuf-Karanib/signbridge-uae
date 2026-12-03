@@ -215,6 +215,21 @@ class EvaluationUiTests(unittest.TestCase):
         self.assertEqual(summary["capture_failures"], 1)
         self.assertEqual(summary["per_sign_recall"]["help"], 0.0)
 
+    def test_failed_no_sign_capture_never_runs_inference_or_scores_a_rejection(self) -> None:
+        context = self._context()
+        context["label"] = UNKNOWN_LABEL
+        context["capture_source"] = "live_camera"
+        with patch("signbridge.ui.predict_sequence") as predict:
+            self.window._on_capture_failed(context, "Too few frames")
+        predict.assert_not_called()
+        summary = self.window.evaluation.summary("asl", ("help",), "model-a")
+        self.assertEqual(summary["unknown_attempts"], 1)
+        self.assertEqual(summary["correct_attempts"], 0)
+        self.assertEqual(summary["unknown_rejection"], 0.0)
+        self.assertIsNone(summary["average_processing_ms"])
+        self.assertEqual(summary["by_condition"][context["condition"]]["capture_failures"], 1)
+        self.assertIn("Too few frames", self.window.evaluation_result.text())
+
 
 if __name__ == "__main__":
     unittest.main()

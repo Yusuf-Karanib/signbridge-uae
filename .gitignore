@@ -13,6 +13,7 @@ data/evaluations/
 data/agent_tasks.json
 data/agent_settings.json
 data/*.tmp
+data/signbridge.lock
 models/*.joblib
 models/*.json
 

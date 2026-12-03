@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -28,8 +29,8 @@ class CameraWorkerTests(unittest.TestCase):
             "signbridge.camera.time.monotonic",
             return_value=10.0 + COUNTDOWN_SECONDS + CAPTURE_SECONDS + 4.0,
         ):
-            worker._expire_capture()
-            worker._expire_capture()
+            worker._update_capture_clock()
+            worker._update_capture_clock()
         self.assertFalse(worker._capture_is_pending())
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0][0]["purpose"], "evaluate")
@@ -40,10 +41,62 @@ class CameraWorkerTests(unittest.TestCase):
         worker.capture_failed.connect(lambda context, message: failures.append(context))
         with patch("signbridge.camera.time.monotonic", return_value=10.0):
             worker.request_capture({"purpose": "assist"})
-        with patch("signbridge.camera.time.monotonic", return_value=20.0):
-            worker._advance_capture(np.zeros(FEATURE_DIM), False)
+        worker._advance_capture(np.zeros(FEATURE_DIM), False, 20.0)
         self.assertEqual(failures, [{"purpose": "assist"}])
         self.assertFalse(worker._capture_is_pending())
+
+    def test_recording_requires_distinct_frames_spread_across_the_sign(self) -> None:
+        for times, success in (
+            ([0.1], False),
+            ([0.1] * 6, False),
+            ([0.01 * i for i in range(6)], False),
+            ([-0.2, 0.2, 0.4, 0.6, 0.8, 1.5], False),
+            ([0.0, 0.2, 0.4, 0.6, 0.8, 1.5], True),
+        ):
+            with self.subTest(times=times):
+                worker = CameraWorker()
+                outputs, failures = [], []
+                worker.sequence_ready.connect(lambda s, _, q: outputs.append((s, q)))
+                worker.capture_failed.connect(lambda _, msg: failures.append(msg))
+                with patch("signbridge.camera.time.monotonic", return_value=10.0):
+                    self.assertTrue(worker.request_capture({"purpose": "assist"}))
+                start = 10.0 + COUNTDOWN_SECONDS
+                for i, offset in enumerate(times):
+                    worker._advance_capture(np.full(FEATURE_DIM, i), True, start + offset)
+                worker._advance_capture(np.zeros(FEATURE_DIM), False, start + CAPTURE_SECONDS)
+                self.assertEqual((len(outputs), len(failures)), (1, 0) if success else (0, 1))
+                if success:
+                    sequence, quality = outputs[0]
+                    self.assertEqual(quality["processed_frames"], 6)
+                    self.assertAlmostEqual(quality["tracked_seconds"], 1.5)
+                    self.assertGreater(sequence[-1, 0], sequence[0, 0])
+
+    def test_worker_restores_ready_once_after_transient_loss(self) -> None:
+        worker = CameraWorker()
+        frame = np.full((80, 80, 3), 90, dtype=np.uint8)
+        statuses = []
+        worker.camera_status.connect(lambda _, ready: statuses.append(ready))
+        camera = MagicMock()
+        def last_read():
+            worker._stop_event.set()
+            return True, frame
+        reads = iter([(True, frame), (False, None), (True, frame)])
+        def read():
+            try:
+                return next(reads)
+            except StopIteration:
+                return last_read()
+        camera.read.side_effect = read
+        with (
+            patch("signbridge.camera.HOLISTIC_MODEL_PATH", Path(__file__)),
+            patch("signbridge.camera.GESTURE_MODEL_PATH", Path(__file__)),
+            patch.object(worker, "_open_camera", return_value=(camera, "test")),
+            patch("signbridge.camera.vision.GestureRecognizer.create_from_options"),
+            patch("signbridge.camera.vision.HolisticLandmarker.create_from_options"),
+        ):
+            worker.run()
+        self.assertEqual(statuses, [True, False, True])
+        camera.release.assert_called_once()
 
     def test_camera_defaults_do_not_force_an_unsupported_video_format(self) -> None:
         class FakeCamera:

@@ -2,6 +2,11 @@
 
 The full current control instructions are in `docs/CONTROL_GUIDE.md`.
 
+**On the development laptop:** the personal model was retrained on 3 December.
+To rehearse the desk flow today, open **Competition demo**, select **Help** under
+the manual fallback, confirm it, and choose **Sign-language interpreter**.
+Follow steps 10–12 below. Use **Train model** to improve camera recognition.
+
 1. Double-click `Start SignBridge.vbs` in the project folder. PowerShell is needed only for the first `setup.ps1` run.
 2. Open **Train model**.
 3. Open each exact source link and have a fluent signer check the form.

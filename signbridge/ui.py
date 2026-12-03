@@ -8,7 +8,6 @@ import time
 from typing import Any
 
 import cv2
-import numpy as np
 from PySide6.QtCore import QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCloseEvent, QFont, QImage, QPixmap
 from PySide6.QtWidgets import (
@@ -60,12 +59,10 @@ from signbridge.config import (
     PERSONAL_DEMO_SAMPLES_PER_CLASS,
     PROJECT_ROOT,
     RECOMMENDED_SAMPLES_PER_CLASS,
-    SEQUENCE_LENGTH,
     UNKNOWN_LABEL,
 )
 from signbridge.dataset import DatasetStore
 from signbridge.evaluation import EvaluationStore
-from signbridge.landmarks import FEATURE_DIM
 from signbridge.integrations import (
     AgentSettingsStore,
     DeliveryResult,
@@ -468,6 +465,7 @@ class MainWindow(QMainWindow):
         self.webhook_workers: list[WebhookWorker] = []
         self.assistance_session = AssistanceSession()
         self.assistance_action_results: list[AgentActionResult] = []
+        self.review_next_guest_check = False
         self.assistance_feedback = "Ready for a new request"
         self.assistance_result_text = "—"
         self.assistance_result_confidence: float | None = None
@@ -946,6 +944,8 @@ class MainWindow(QMainWindow):
         visitor_buttons.addWidget(self.assist_resolved_button, 1)
         visitor_buttons.addWidget(self.assist_needs_help_button, 1)
         action_layout.addLayout(visitor_buttons)
+        self.assist_next_check_button = QPushButton("Review next delivered request")
+        action_layout.addWidget(self.assist_next_check_button)
         self.assist_action_safety = QLabel(
             "Tasks are saved locally. If the Staff desk webhook is enabled, a new confirmed task also sends one staff notification. Success is counted only after the guest confirms the outcome."
         )
@@ -1505,6 +1505,7 @@ class MainWindow(QMainWindow):
         )
         self.assist_complete_button.clicked.connect(self._complete_assistance_session)
         self.assist_resolved_button.clicked.connect(self._visitor_request_resolved)
+        self.assist_next_check_button.clicked.connect(self._review_next_guest_request)
         self.assist_needs_help_button.clicked.connect(
             self._visitor_still_needs_help
         )
@@ -1597,7 +1598,7 @@ class MainWindow(QMainWindow):
         self._populate_assistance_signs()
         if self.demo_mode_enabled:
             self.assistance_feedback = (
-                "ASL hotel pilot ready. Use the validated Help sign, then choose one of three hotel-service goals."
+                "ASL hotel demo ready. Sign Help or choose it manually, then select a request."
             )
             self.scope_label.setText(
                 "ASL-first hotel pilot: Help can create only a check-in-assistance, hotel-service or interpreter task after confirmation. This is not full sign-language translation."
@@ -1929,44 +1930,17 @@ class MainWindow(QMainWindow):
                 self._agent_progress_text(latest_action, latest_task)
             )
 
-        verification_visible = latest_task is not None
-        self.assist_visitor_prompt.setVisible(verification_visible)
-        if latest_task is None:
-            self.assist_resolved_button.hide()
-            self.assist_needs_help_button.hide()
-        elif latest_task.visitor_outcome == VisitorOutcome.RESOLVED:
-            self.assist_visitor_prompt.setText(
-                "Guest confirmation recorded. The private signer session can now be cleared."
-            )
-            self.assist_resolved_button.hide()
-            self.assist_needs_help_button.hide()
-        elif latest_task.outcome == TaskOutcome.WRONG_ACTION:
-            self.assist_visitor_prompt.setText(
-                "Staff marked this as the wrong action. It is not counted as a successful request."
-            )
-            self.assist_resolved_button.hide()
-            self.assist_needs_help_button.hide()
-        elif latest_task.outcome == TaskOutcome.CANCELLED:
-            self.assist_visitor_prompt.setText(
-                "This request was cancelled. It is not counted as a successful request."
-            )
-            self.assist_resolved_button.hide()
-            self.assist_needs_help_button.hide()
-        elif latest_task.status == TaskStatus.COMPLETED:
-            self.assist_visitor_prompt.setText(
-                "Hotel staff says the service was delivered. Did this solve the request?"
-            )
-            self.assist_resolved_button.show()
-            self.assist_needs_help_button.show()
-        else:
-            prompt = (
-                "The request was reopened because the guest still needs help."
-                if latest_task.visitor_outcome == VisitorOutcome.NEEDS_HELP
-                else "Waiting for hotel staff to deliver the service."
-            )
-            self.assist_visitor_prompt.setText(prompt)
-            self.assist_resolved_button.hide()
-            self.assist_needs_help_button.hide()
+        pending_check = self._next_guest_check()
+        self.assist_visitor_prompt.setVisible(pending_check is not None)
+        self.assist_resolved_button.setVisible(pending_check is not None)
+        self.assist_needs_help_button.setVisible(pending_check is not None)
+        self.assist_resolved_button.setEnabled(not self.review_next_guest_check)
+        self.assist_needs_help_button.setEnabled(not self.review_next_guest_check)
+        self.assist_next_check_button.setVisible(pending_check is not None and self.review_next_guest_check)
+        self.assist_visitor_prompt.setText(
+            f"{pending_check.id} - {pending_check.title}\nStaff marked this service delivered. "
+            "Did this solve your request?" if pending_check else ""
+        )
 
         show_conversation = bool(session.turns)
         self.assist_conversation_card.setVisible(show_conversation)
@@ -1977,6 +1951,8 @@ class MainWindow(QMainWindow):
                 "Agent": "Agent",
                 "Staff": "Staff",
             }.get(turn.speaker, turn.speaker)
+            if turn.task_id:
+                prefix = f"{prefix} ({turn.task_id})"
             item = QListWidgetItem(f"{prefix}: {turn.text}")
             if turn.locale.startswith("ar"):
                 item.setTextAlignment(Qt.AlignmentFlag.AlignRight)
@@ -2020,6 +1996,18 @@ class MainWindow(QMainWindow):
         if action is None or action.task_id is None:
             return None
         return self.reception_agent.task_store.get(action.task_id)
+
+    def _next_guest_check(self) -> ReceptionTask | None:
+        # Ask about one delivered ticket at a time, even if the last action
+        # just repeated a reply. Previous guests' tickets must stay private.
+        for action in self.assistance_action_results:
+            task = self._task_for_action(action)
+            if (
+                task is not None and task.status == TaskStatus.COMPLETED
+                and task.outcome == TaskOutcome.UNREVIEWED
+            ):
+                return task
+        return None
 
     @staticmethod
     def _agent_progress_text(
@@ -2183,6 +2171,7 @@ class MainWindow(QMainWindow):
         self.staff_reply_button.setEnabled(open_task)
         self.staff_quick_reply.setEnabled(open_task)
         if task is None:
+            self.staff_reply_text.clear()
             self.staff_action_status.setText("Select a task first")
             return
         self.staff_reply_text.setText(task.staff_reply)
@@ -2300,12 +2289,9 @@ class MainWindow(QMainWindow):
             for result in self.assistance_action_results
             if result.task_id is not None
         }
-        if (
-            task.id in current_task_ids
-            and self.assistance_session.stage == AssistanceStage.WAITING_REPLY
-        ):
+        if task.id in current_task_ids:
             pack = self.vocabulary.pack(self.assistance_session.language)
-            self.assistance_session.add_staff_reply(reply, pack.locale)
+            self.assistance_session.add_staff_reply(reply, pack.locale, task_id=task.id)
             self.assistance_feedback = "Staff replied from the Staff desk."
             self._render_assistance()
         self.staff_action_status.setText(f"Reply saved for {task.id}")
@@ -2365,6 +2351,8 @@ class MainWindow(QMainWindow):
         language = self._combo_language(self.assist_language)
         self.assistance_session.reset(language)
         self.assistance_action_results.clear()
+        self.assist_staff_reply.clear()
+        self.review_next_guest_check = False
         self.assistance_journey_id = None
         self._reset_assistance_evidence()
         self.assistance_feedback = "Session and local task history cleared."
@@ -2567,6 +2555,7 @@ class MainWindow(QMainWindow):
                 (
                     f"Current-model attempts: {summary['attempts']}",
                     f"live: {summary['live_attempts']}; video: {summary['video_attempts']}",
+                    f"capture failures: {summary['capture_failures']}",
                     f"untouched people: {summary['people']}",
                     f"balanced accuracy: {percent(summary['balanced_accuracy'])}",
                     f"accepted precision: {percent(summary['accepted_precision'])}",
@@ -2956,11 +2945,7 @@ class MainWindow(QMainWindow):
             self.assistance_feedback = message + " Try again or use the manual fallback."
             self._render_assistance()
         elif context.get("purpose") == "evaluate":
-            self.evaluation_result.setText("Camera recording failed. This is recorded as an unsuccessful attempt.")
-            self._record_evaluation_result(
-                np.zeros((SEQUENCE_LENGTH, FEATURE_DIM), dtype=np.float32), context, 0.0,
-                {"capture_failed": True},
-            )
+            self._record_evaluation_result(None, context, None, capture_failure=message)
 
     def _set_capture_buttons(self, enabled: bool) -> None:
         imports_idle = not any(
@@ -3432,8 +3417,8 @@ class MainWindow(QMainWindow):
         self.capture_progress.setValue(0)
 
     def _record_evaluation_result(
-        self, sequence: Any, context: dict, hand_presence_ratio: float,
-        quality: dict | None = None,
+        self, sequence: Any, context: dict, hand_presence_ratio: float | None,
+        quality: dict | None = None, *, capture_failure: str | None = None,
     ) -> None:
         language = str(context["language"])
         bundle = self.model_cache.get(language)
@@ -3450,30 +3435,37 @@ class MainWindow(QMainWindow):
         if str(context["person_id"]).casefold() in training_people:
             self.evaluation_result.setText("This person was used for training. This test was not saved.")
             return
-        started = time.perf_counter()
-        prediction = predict_sequence(
-            bundle, sequence, hand_presence_ratio=hand_presence_ratio
-        )
-        processing_ms = (time.perf_counter() - started) * 1000
         expected = str(context["label"])
+        prediction = None
+        processing_ms = None
+        if capture_failure is None:
+            started = time.perf_counter()
+            prediction = predict_sequence(bundle, sequence, hand_presence_ratio=hand_presence_ratio)
+            processing_ms = (time.perf_counter() - started) * 1000
         self.evaluation.save_attempt(
             language=language,
             expected_label=expected,
             person_id=str(context["person_id"]),
-            predicted_label=prediction.label,
-            accepted=prediction.accepted,
-            confidence=prediction.confidence,
-            margin=prediction.margin,
+            predicted_label=prediction.label if prediction else None,
+            accepted=bool(prediction and prediction.accepted),
+            confidence=prediction.confidence if prediction else None,
+            margin=prediction.margin if prediction else None,
             model_created_at=model_created_at,
             condition=str(context.get("condition", "Normal indoor")),
             processing_ms=processing_ms,
             capture_source=str(context.get("capture_source", "live_camera")),
             video_sha256=str((quality or {}).get("video_sha256", "")),
             hand_presence_ratio=hand_presence_ratio,
-            capture_failed=bool((quality or {}).get("capture_failed", False)),
+            capture_failed=capture_failure is not None,
         )
-
         pack = self.vocabulary.pack(language)
+        self.evaluation.write_report(language, pack.sign_ids, model_created_at)
+        self._refresh_evaluation_tab()
+        if prediction is None:
+            self.evaluation_result.setText(
+                f"Unsuccessful capture. {capture_failure} This attempt counts. Try recording again."
+            )
+            return
         expected_text = (
             "OTHER / NO SIGN"
             if expected == UNKNOWN_LABEL
@@ -3496,15 +3488,13 @@ class MainWindow(QMainWindow):
         )
         visibility_note = (
             " Hands were not visible for most of the attempt; it still counts."
-            if hand_presence_ratio < MIN_HAND_PRESENCE_RATIO
+            if hand_presence_ratio is not None and hand_presence_ratio < MIN_HAND_PRESENCE_RATIO
             else ""
         )
         outcome = "Correct" if correct else "Incorrect"
         self.evaluation_result.setText(
             f"{outcome} — expected {expected_text}; {model_result}.{visibility_note}"
         )
-        self.evaluation.write_report(language, pack.sign_ids, model_created_at)
-        self._refresh_evaluation_tab()
 
     def _show_assistance_prediction(self, language: str, prediction: Any) -> None:
         pack = self.vocabulary.pack(language)
@@ -3712,18 +3702,15 @@ class MainWindow(QMainWindow):
         )
         self._render_assistance()
 
+    def _review_next_guest_request(self) -> None:
+        self.review_next_guest_check = False
+        self._render_assistance()
+
     def _visitor_request_resolved(self) -> None:
-        latest_action = (
-            self.assistance_action_results[-1]
-            if self.assistance_action_results
-            else None
-        )
-        task = self._task_for_action(latest_action)
-        if (
-            task is None
-            or task.status != TaskStatus.COMPLETED
-            or task.outcome in (TaskOutcome.WRONG_ACTION, TaskOutcome.CANCELLED)
-        ):
+        if self.review_next_guest_check:
+            return
+        task = self._next_guest_check()
+        if task is None:
             self.assistance_feedback = (
                 "Only a delivered hotel service can be confirmed as resolved."
             )
@@ -3737,23 +3724,15 @@ class MainWindow(QMainWindow):
             self.assistance_feedback = str(exc)
             self._render_assistance()
             return
-        self.assistance_feedback = (
-            "Guest confirmed the request is resolved. The signer session can now be cleared."
-        )
+        self.review_next_guest_check = True
+        self.assistance_feedback = f"You marked {task.id} resolved."
         self._refresh_staff_tab()
 
     def _visitor_still_needs_help(self) -> None:
-        latest_action = (
-            self.assistance_action_results[-1]
-            if self.assistance_action_results
-            else None
-        )
-        task = self._task_for_action(latest_action)
-        if (
-            task is None
-            or task.status != TaskStatus.COMPLETED
-            or task.outcome in (TaskOutcome.WRONG_ACTION, TaskOutcome.CANCELLED)
-        ):
+        if self.review_next_guest_check:
+            return
+        task = self._next_guest_check()
+        if task is None:
             self.assistance_feedback = (
                 "Only a delivered hotel service can be reopened for more help."
             )
@@ -3767,9 +3746,8 @@ class MainWindow(QMainWindow):
             self.assistance_feedback = str(exc)
             self._render_assistance()
             return
-        self.assistance_feedback = (
-            "The request was reopened. Hotel staff can continue helping the guest."
-        )
+        self.review_next_guest_check = True
+        self.assistance_feedback = f"{task.id} was reopened for staff."
         self._refresh_staff_tab()
 
     def _clear_assistance_actions(self, *, complete_tasks: bool = False) -> None:
@@ -3781,6 +3759,8 @@ class MainWindow(QMainWindow):
             )
             self.reception_agent.complete_tasks(task_ids)
         self.assistance_action_results.clear()
+        self.assist_staff_reply.clear()
+        self.review_next_guest_check = False
         if hasattr(self, "staff_task_table"):
             self._refresh_staff_tab()
 

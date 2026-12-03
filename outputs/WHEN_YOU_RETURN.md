@@ -1,5 +1,9 @@
 # Read this when you return
 
+**3 December update.** The personal model has been retrained. Start with
+[current demo readiness](../README.md#demo-readiness-on-3-december-2026).
+The notes below describe the October build and its next steps at the time.
+
 The software foundation is built and tested. The current phase exposes 4 ASL candidate choices with English output, improved hand tracking, consented webcam or short-video training, optional licensed PopSign training-folder import, confidence rejection, a controlled hotel workflow, a visible agent progress trail, guest outcome confirmation, a persistent Staff desk, a focused competition-demo view, aggregate evidence export, deletion controls, an optional staff webhook, a separate final-test report and an optional computer-control tab. Emirati work is saved but deferred until after ASL feedback.
 
 The 25 October review added remote **Final test → Import test video**, corrected confidence training, consistent visibility rejection, all-attempt service evidence and full journey timing. Retrain the ASL model once; saved samples were kept. See `docs/REVIEW_2026_10_25.md` for the review and `docs/STARTUP_PROGRAMME_ROADMAP.md` for the startup route.
