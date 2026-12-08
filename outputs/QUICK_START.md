@@ -28,7 +28,7 @@ The clean sharing ZIP intentionally contains no participant data or personal tra
 
 For computer control, open **Computer control**, choose a mode, turn it on and hold an open palm for 1.5 seconds. Leave that tab or press **Stop** to disable it. These are generic shortcuts, not ASL signs.
 
-The simple **Recognize** screen keeps speech manual by default. The SignBridge agent always requires confirmation of the sign and full request before speech or action.
+In **Recognize**, press **Start recognition** and sign when you are ready. It stops after one confident result, or you can press **Stop recognition**. Speech is manual by default. The SignBridge agent requires confirmation of the sign and full request before speech or action.
 
 Before the event, get every sign you keep checked by fluent signers. Thirty recordings from one person do not prove unseen-person accuracy.
 

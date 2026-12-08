@@ -38,7 +38,7 @@ Webcam
   ↓
 MediaPipe finds hands and upper-body points
   ↓
-SignBridge records 1.8 seconds of movement
+SignBridge checks a short stretch of movement
   ↓
 The movement becomes a fixed sequence of numbers
   ↓
@@ -119,7 +119,14 @@ The preview is flipped like a mirror because that feels natural to the user. Fea
 
 MediaPipe may find face-related tracking points for its overall body solution, but this version does **not** feed facial grammar into the sign classifier.
 
-## 6. What happens during one recording
+## 6. How SignBridge checks movement
+
+In **Recognize**, press **Start recognition** and sign whenever you are ready.
+SignBridge looks at recent frames as they arrive. Once the model is confident
+about the same sign in two checks, SignBridge displays one result and stops looking.
+You can also press **Stop recognition**.
+
+**SignBridge agent**, **Train model** and **Final test** use timed recordings.
 
 1. The user presses a recording button.
 2. A 2-second countdown gives the user time to prepare.
@@ -128,7 +135,7 @@ MediaPipe may find face-related tracking points for its overall body solution, b
 5. SignBridge calculates both position and movement speed.
 6. The final input contains 10,240 numbers: 32 time steps × 160 positions, plus 32 × 160 movement values.
 
-For normal use and training, at least one hand must be visible during roughly 45% of the recording. Otherwise the sample is rejected and the user is asked to try again.
+At least one hand must be visible in roughly 45% of the frames the model checks.
 
 Final testing behaves differently: a poor attempt still counts. Silently discarding difficult final-test attempts would make the reported accuracy look better than the real system.
 
@@ -200,10 +207,10 @@ This is the demonstration screen.
 - **Sign language:** shows the current ASL → English phase. It is locked so the paused Emirati work cannot be mistaken for a working model.
 - **Model status:** shows whether a model exists and whether multi-person testing was possible.
 - **Supported signs:** shows the four possible results for the selected language.
-- **Record one sign:** starts the countdown and 1.8-second recording.
+- **Start recognition** starts watching for one sign. Sign when you are ready.
 - **Recognized sign:** displays accepted text and confidence.
-- **Not sure:** means the safety checks rejected the prediction.
-- **Two correction choices:** appear after an uncertain result. Choosing one is a user confirmation; it does not retrain the model.
+- **Still watching** means the app is waiting for a confident match.
+- **Stop recognition** ends the attempt. If there are recent guesses, you can select a correction.
 - **Speak result:** speaks the currently approved result.
 - **Automatic speech:** should remain off during testing. It can be enabled later for a controlled demonstration.
 - **Undo and Clear:** change the on-screen history only.
@@ -420,14 +427,10 @@ The internal unseen-person score is helpful but is not the final event test. Tho
 2. Confirm that the fixed mode says **ASL → English**.
 3. Check that the screen says a model is trained.
 4. Frame the upper body and hands clearly.
-5. Press **Record one sign**.
-6. Prepare during the 2-second countdown.
-7. Perform one complete sign during the 1.8-second recording.
-8. Read the text and confidence.
-9. If correct, press **Speak result**.
-10. If the app says **Not sure**, retry or choose the intended correction if one of the displayed options is correct.
-
-Do not repeatedly perform signs before pressing Record. This prototype only classifies the prompted recording window.
+5. Press **Start recognition** and sign once when you are ready.
+6. Read the text and confidence when a result appears. If correct, press **Speak result**.
+7. If the app is still watching, try the sign again or press **Stop recognition** and check any suggested corrections.
+8. Press **Start recognition** for the next sign.
 
 User corrections do not secretly train the model. New learning only occurs through the training screen followed by retraining.
 

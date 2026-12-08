@@ -46,6 +46,7 @@ from signbridge.assistance import (
 )
 from signbridge.camera import CameraWorker
 from signbridge.classifier import (
+    Prediction,
     delete_language_model,
     load_model,
     predict_sequence,
@@ -54,6 +55,7 @@ from signbridge.classifier import (
 from signbridge.computer_control import ComputerController
 from signbridge.config import (
     ACTIVE_LANGUAGE_IDS,
+    CAPTURE_SECONDS,
     MIN_HAND_PRESENCE_RATIO,
     MIN_SAMPLES_PER_CLASS,
     PERSONAL_DEMO_SAMPLES_PER_CLASS,
@@ -481,6 +483,9 @@ class MainWindow(QMainWindow):
         self.camera_worker = CameraWorker(parent=self)
         self.camera_ok = False
         self.capture_controls_enabled = True
+        self.recognition_timer = QTimer(self)
+        self.recognition_timer.setInterval(250)
+        self.last_recognition_check: tuple[float, Prediction] | None = None
         self.computer_controller = ComputerController()
         self.control_enabled = False
         self.control_armed = False
@@ -696,7 +701,7 @@ class MainWindow(QMainWindow):
 
         language_card, language_layout = self._section_card(
             "Recognize one sign",
-            "1. Choose the language  •  2. Press Record  •  3. Perform one complete sign while the bar fills.",
+            "Press Start recognition and sign whenever you are ready.",
         )
         language_label = QLabel("Sign language")
         language_label.setObjectName("muted")
@@ -764,7 +769,7 @@ class MainWindow(QMainWindow):
         result_layout.addLayout(candidate_row)
         layout.addWidget(result_card)
 
-        self.capture_use_button = QPushButton("Record one sign")
+        self.capture_use_button = QPushButton("Start recognition")
         self.capture_use_button.setObjectName("primary")
         self.capture_use_button.setMinimumHeight(54)
         result_layout.addWidget(self.capture_use_button)
@@ -1473,6 +1478,8 @@ class MainWindow(QMainWindow):
         self.camera_worker.capture_state.connect(self._on_capture_state)
         self.camera_worker.sequence_ready.connect(self._on_sequence_ready)
         self.camera_worker.capture_failed.connect(self._on_capture_failed)
+        self.camera_worker.finished.connect(self._on_camera_finished)
+        self.recognition_timer.timeout.connect(self._check_use_recognition)
         self.speech.status_changed.connect(self.voice_status.setText)
         self.speech.status_changed.connect(self.assist_voice_status.setText)
 
@@ -1704,6 +1711,7 @@ class MainWindow(QMainWindow):
         self._set_capture_buttons(self.capture_controls_enabled)
 
     def _refresh_use_tab(self) -> None:
+        self._stop_use_recognition()
         language = self._combo_language(self.use_language)
         pack = self.vocabulary.pack(language)
         direction = (
@@ -1737,7 +1745,6 @@ class MainWindow(QMainWindow):
         self.use_model_status.setText(
             f"{model_text} • sign forms reviewed: {reviewed}/{len(pack.sign_ids)}"
         )
-        self.capture_use_button.setEnabled(self.camera_ok and bundle is not None)
         self._hide_candidates()
 
     def _on_assistance_language_changed(self) -> None:
@@ -2651,6 +2658,8 @@ class MainWindow(QMainWindow):
             self.control_arm_status.setText(f"OFF — {reason}")
 
     def _on_tab_changed(self, index: int) -> None:
+        if index != self.recognize_tab_index:
+            self._stop_use_recognition()
         if index != self.control_tab_index and self.control_enabled:
             self._disable_computer_control("Leaving the Computer control tab stopped it.")
         if index == self.staff_tab_index:
@@ -2877,6 +2886,7 @@ class MainWindow(QMainWindow):
             )
 
     def _restart_camera(self) -> None:
+        self._stop_use_recognition()
         if self.control_enabled:
             self._disable_computer_control("Restarting the camera stopped it.")
         self.camera_ok = False
@@ -2917,7 +2927,14 @@ class MainWindow(QMainWindow):
         self.system_status.setText(summary)
         self.system_status.setToolTip(message)
         self.camera_performance_label.setText(message)
-        self.capture_state_label.setText("Ready to record" if ok else "Camera unavailable")
+        if self.recognition_timer.isActive():
+            self.last_recognition_check = None
+            self.capture_state_label.setText("Watching for one sign" if ok else "Waiting for the camera")
+            self.result_label.setText("Watching…" if ok else "Waiting for the camera…")
+            self.confidence_label.setText("Sign when you are ready." if ok else message)
+            self.confidence_bar.setValue(0)
+        else:
+            self.capture_state_label.setText("Ready to record" if ok else "Camera unavailable")
         self.restart_camera_button.setEnabled(True)
         if not ok:
             self.camera_preview.clear()
@@ -2929,8 +2946,16 @@ class MainWindow(QMainWindow):
             self._refresh_control_ui()
 
     def _on_capture_state(self, message: str, progress: int) -> None:
+        if self.recognition_timer.isActive():
+            return
         self.capture_state_label.setText(message)
         self.capture_progress.setValue(progress)
+
+    def _on_camera_finished(self) -> None:
+        if self.recognition_timer.isActive() and not self.camera_worker.isRunning():
+            self.camera_ok = False
+            self._stop_use_recognition()
+            self.confidence_label.setText("The camera stopped. Press Restart to reconnect.")
 
     def _on_capture_failed(self, context: dict, message: str) -> None:
         if self._closing:
@@ -2954,14 +2979,19 @@ class MainWindow(QMainWindow):
         )
         enabled = enabled and imports_idle and not self._closing and not self.camera_worker._capture_is_pending()
         self.capture_controls_enabled = enabled
-        use_has_model = self.model_cache.get(self._combo_language(self.use_language)) is not None
+        use_model = self.model_cache.get(self._combo_language(self.use_language))
+        use_ready = use_model is not None and use_model.get("recognition_enabled", True)
         assistance_has_model = (
             self.model_cache.get(self._combo_language(self.assist_language)) is not None
         )
         evaluation_has_model = (
             self.model_cache.get(self._combo_language(self.eval_language)) is not None
         )
-        self.capture_use_button.setEnabled(enabled and self.camera_ok and use_has_model)
+        self.capture_use_button.setEnabled(
+            not self._closing and (
+                self.recognition_timer.isActive() or (enabled and self.camera_ok and use_ready)
+            )
+        )
         self.assist_capture_button.setEnabled(
             enabled
             and self.camera_ok
@@ -2991,19 +3021,90 @@ class MainWindow(QMainWindow):
         self._render_assistance()
 
     def _capture_for_use(self) -> None:
-        language = self._combo_language(self.use_language)
-        if self.model_cache.get(language) is None:
-            QMessageBox.information(
-                self,
-                "Training needed",
-                "This language has no trained model yet. Open Train model first.",
-            )
-            self.tabs.setCurrentIndex(self.training_tab_index)
+        if self.recognition_timer.isActive():
+            self._stop_use_recognition(offer_correction=True)
             return
-        if self.camera_worker.request_capture({"purpose": "predict", "language": language}):
-            self._set_capture_buttons(False)
-            self._hide_candidates()
-            self.result_label.setText("Get ready")
+        if not self.camera_ok or not self.capture_controls_enabled:
+            return
+        language = self._combo_language(self.use_language)
+        bundle = self.model_cache.get(language)
+        if bundle is None or not bundle.get("recognition_enabled", True):
+            return
+        if not self.camera_worker.start_recognition():
+            return
+        self.last_recognition_check = None
+        self.last_spoken = None
+        self._render_history()
+        self._hide_candidates()
+        self.result_label.setText("Watching…")
+        self.confidence_label.setText("Sign when you are ready.")
+        self.confidence_bar.setValue(0)
+        self.capture_state_label.setText("Watching for one sign")
+        self.capture_progress.hide()
+        self.capture_use_button.setText("Stop recognition")
+        self.recognition_timer.start()
+        self._set_capture_buttons(False)
+
+    def _stop_use_recognition(self, *, offer_correction: bool = False) -> None:
+        if not self.recognition_timer.isActive():
+            return
+        last_check = self.last_recognition_check
+        self.recognition_timer.stop()
+        self.camera_worker.stop_recognition()
+        self.last_recognition_check = None
+        self.capture_use_button.setText("Start recognition")
+        self.capture_state_label.setText("Ready to record" if self.camera_ok else "Camera unavailable")
+        self.capture_progress.setValue(0)
+        self.capture_progress.show()
+        self.result_label.setText("—")
+        self.confidence_label.setText("No sign recognized")
+        self.confidence_bar.setValue(0)
+        if (
+            offer_correction and self.camera_ok and last_check is not None
+            and time.monotonic() - last_check[0] <= CAPTURE_SECONDS / 2
+        ):
+            self._show_correction_choices(self._combo_language(self.use_language), last_check[1])
+        self._set_capture_buttons(True)
+
+    def _check_use_recognition(self) -> None:
+        if not self.recognition_timer.isActive() or not self.camera_ok:
+            return
+        language = self._combo_language(self.use_language)
+        bundle = self.model_cache.get(language)
+        if bundle is None or not bundle.get("recognition_enabled", True):
+            self._stop_use_recognition()
+            return
+        try:
+            window = self.camera_worker.recognition_window()
+            if window is None:
+                self.last_recognition_check = None
+                self.result_label.setText("Watching…")
+                self.confidence_label.setText("Keep your hands in view and sign when you are ready.")
+                self.confidence_bar.setValue(0)
+                return
+            captured_at, sequence, hand_ratio = window
+            previous = self.last_recognition_check
+            if previous is not None and captured_at - previous[0] < 0.15:
+                return
+            prediction = predict_sequence(bundle, sequence, hand_presence_ratio=hand_ratio)
+        except (ValueError, RuntimeError):
+            self._stop_use_recognition()
+            self.confidence_label.setText("Could not read these frames. Start recognition again.")
+            return
+        # Require a matching confident result with fresh input before committing.
+        if (
+            prediction.accepted and previous is not None and previous[1].accepted
+            and previous[1].label == prediction.label
+            and captured_at - previous[0] <= CAPTURE_SECONDS / 2
+        ):
+            self._stop_use_recognition()
+            self._commit_sign(language, prediction.label, prediction.confidence, confirmed=False)
+            self.capture_state_label.setText("Sign recognized")
+            return
+        self.last_recognition_check = captured_at, prediction
+        self.result_label.setText("Checking sign…" if prediction.accepted else "Still watching…")
+        self.confidence_label.setText(f"Best match {prediction.confidence * 100:.0f}%")
+        self.confidence_bar.setValue(int(prediction.confidence * 100))
 
     def _capture_for_assistance(self) -> None:
         language = self._combo_language(self.assist_language)
@@ -3405,15 +3506,14 @@ class MainWindow(QMainWindow):
             self._refresh_training_status()
             return
 
+        if purpose != "assist":
+            return
         language = context["language"]
         bundle = self.model_cache.get(language)
         if bundle is None:
             return
         prediction = predict_sequence(bundle, sequence, hand_presence_ratio=ratio)
-        if purpose == "assist":
-            self._show_assistance_prediction(language, prediction)
-        else:
-            self._show_prediction(language, prediction)
+        self._show_assistance_prediction(language, prediction)
         self.capture_progress.setValue(0)
 
     def _record_evaluation_result(
@@ -3781,15 +3881,9 @@ class MainWindow(QMainWindow):
         )
         self._render_assistance()
 
-    def _show_prediction(self, language: str, prediction: Any) -> None:
+    def _show_correction_choices(self, language: str, prediction: Prediction) -> None:
         pack = self.vocabulary.pack(language)
         self.confidence_bar.setValue(int(prediction.confidence * 100))
-        if prediction.accepted:
-            self._commit_sign(
-                language, prediction.label, prediction.confidence, confirmed=False
-            )
-            return
-
         self.result_label.setText("Not sure")
         self.last_spoken = None
         self.confidence_label.setText(
@@ -4059,6 +4153,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
+        self._stop_use_recognition()
         self._reset_assistance_evidence()
         self._disable_computer_control("")
         self.speech.stop()

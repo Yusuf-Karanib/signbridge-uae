@@ -71,6 +71,28 @@ class CameraWorkerTests(unittest.TestCase):
                     self.assertAlmostEqual(quality["tracked_seconds"], 1.5)
                     self.assertGreater(sequence[-1, 0], sequence[0, 0])
 
+    def test_recognition_window_drops_previous_session_and_stalled_frames(self) -> None:
+        worker = CameraWorker()
+        feature = np.zeros(FEATURE_DIM)
+        with patch("signbridge.camera.time.monotonic", return_value=10.0):
+            self.assertTrue(worker.start_recognition())
+        for i in range(11):
+            worker._advance_capture(feature, True, 10.0 + i * 0.1)
+        with patch("signbridge.camera.time.monotonic", return_value=11.0):
+            self.assertIsNotNone(worker.recognition_window())
+        with patch("signbridge.camera.time.monotonic", return_value=12.0):
+            self.assertIsNone(worker.recognition_window())
+        worker.stop_recognition()
+        with patch("signbridge.camera.time.monotonic", return_value=15.0):
+            self.assertTrue(worker.start_recognition())
+            for i in range(11):
+                worker._advance_capture(feature, True, 14.0 + i * 0.09)
+            self.assertIsNone(worker.recognition_window())
+        for i in range(11):
+            worker._advance_capture(feature, True, 15.0 + i * 0.1)
+        with patch("signbridge.camera.time.monotonic", return_value=16.0):
+            self.assertIsNotNone(worker.recognition_window())
+
     def test_worker_restores_ready_once_after_transient_loss(self) -> None:
         worker = CameraWorker()
         frame = np.full((80, 80, 3), 90, dtype=np.uint8)

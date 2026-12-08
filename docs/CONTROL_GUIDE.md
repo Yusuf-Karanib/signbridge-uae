@@ -27,9 +27,9 @@ If the picture is correct, leave it on 0. If it is black, unavailable or shows t
 
 The status below the picture shows the actual resolution and speed. The new version requests 1280×720, but the webcam may choose a lower resolution if that is all it supports.
 
-Wait for **Signing…** before starting. Each live clip needs at least six processed frames
-covering at least half of the recording time. If you see **Too few frames**, try again or
-use **Use selected sign**. Recording becomes available again when a clear camera frame returns.
+For timed clips in **SignBridge agent**, **Train model** and **Final test**, wait for **Signing…**.
+Each timed clip needs at least six processed frames covering at least half of the recording.
+If you see **Too few frames**, try again. The agent also offers **Use selected sign**.
 
 ### Important result from this laptop
 
@@ -75,7 +75,12 @@ SignBridge will not speak or run an action until the sign and complete request h
 
 ## 5. Recognize a sign
 
-The **Recognize**, **Train model** and **Final test** tabs currently use four ASL candidates: `Hello`, `Help`, `Water` and `Again`. Press the recording button, wait for the countdown and perform one sign while the bar fills. Training your own or a remote person's clip requires consent. **Import short video** accepts one consented 2–5 second clip containing exactly the selected sign.
+1. Open **Recognize** (or **Use** in a smaller window).
+2. Press **Start recognition** and perform one sign when you are ready.
+3. The app watches recent movement until two confident checks agree. It then shows one result and stops watching.
+4. Press **Stop recognition** any time. If the app has suggested signs, you can choose the intended one. Press **Start recognition** again for the next sign.
+
+**Recognize**, **Train model** and **Final test** support `Hello`, `Help`, `Water` and `Again` in ASL. Training your own or a remote person's clip requires consent. **Import short video** accepts one consented 2–5 second clip containing exactly the selected sign.
 
 **Import a PopSign training folder** can add up to 30 licensed, varied training clips for `Hello`, `Help` or `Water`. It accepts only the official `game/train` split and keeps test data separate. See `ASL_DATASET_IMPORT.md`.
 

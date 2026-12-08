@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import deque
 import math
 import sys
 import threading
@@ -21,6 +22,7 @@ from signbridge.config import (
     COUNTDOWN_SECONDS,
     GESTURE_MODEL_PATH,
     HOLISTIC_MODEL_PATH,
+    MIN_HAND_PRESENCE_RATIO,
     MIN_PROCESSED_FRAMES,
 )
 from signbridge.landmarks import (
@@ -151,10 +153,12 @@ class CameraWorker(QThread):
         self._stop_event = threading.Event()
         self._state_lock = threading.Lock()
         self._capture_request: dict | None = None
+        self._recognition_started_at: float | None = None
+        self._recognition_frames: deque[tuple[float, np.ndarray, bool]] = deque(maxlen=120)
 
     def request_capture(self, context: dict) -> bool:
         with self._state_lock:
-            if self._capture_request is not None:
+            if self._capture_request is not None or self._recognition_started_at is not None:
                 return False
             now = time.monotonic()
             self._capture_request = {
@@ -168,10 +172,43 @@ class CameraWorker(QThread):
             }
         return True
 
+    def start_recognition(self) -> bool:
+        with self._state_lock:
+            if self._capture_request is not None or self._recognition_started_at is not None:
+                return False
+            self._recognition_frames.clear()
+            self._recognition_started_at = time.monotonic()
+        return True
+
+    def stop_recognition(self) -> None:
+        with self._state_lock:
+            self._recognition_started_at = None
+            self._recognition_frames.clear()
+
+    def recognition_window(self) -> tuple[float, np.ndarray, float] | None:
+        """Read the recent landmarks without queuing predictions on the camera thread."""
+        with self._state_lock:
+            frames = tuple(self._recognition_frames)
+        if len(frames) < MIN_PROCESSED_FRAMES:
+            return None
+        latest = frames[-1][0]
+        if (
+            latest - frames[0][0] < CAPTURE_SECONDS / 2
+            or time.monotonic() - latest > CAPTURE_SECONDS / 2
+        ):
+            return None
+        hand_ratio = sum(hand_present for _, _, hand_present in frames) / len(frames)
+        if hand_ratio < MIN_HAND_PRESENCE_RATIO:
+            return None
+        sequence = resample_sequence([feature for _, feature, _ in frames])
+        return latest, sequence, hand_ratio
+
     def cancel_capture(self) -> None:
         with self._state_lock:
             request = self._capture_request
             self._capture_request = None
+            self._recognition_started_at = None
+            self._recognition_frames.clear()
         self.capture_state.emit("Ready", 0)
         if request is not None:
             self.capture_failed.emit(request["context"], "Recording was cancelled.")
@@ -204,7 +241,7 @@ class CameraWorker(QThread):
 
     def _capture_is_pending(self) -> bool:
         with self._state_lock:
-            return self._capture_request is not None
+            return self._capture_request is not None or self._recognition_started_at is not None
 
     def start_camera(self, camera_index: int | None = None) -> bool:
         """Start a fresh camera session after a previous stop or failure."""
@@ -214,6 +251,8 @@ class CameraWorker(QThread):
             self.camera_index = max(0, int(camera_index))
         with self._state_lock:
             self._capture_request = None
+            self._recognition_started_at = None
+            self._recognition_frames.clear()
         self._stop_event.clear()
         self.start()
         return True
@@ -240,6 +279,9 @@ class CameraWorker(QThread):
         self, feature: np.ndarray, hand_present: bool, captured_at: float
     ) -> None:
         with self._state_lock:
+            if self._recognition_started_at is not None:
+                self._append_recognition_frame(feature, hand_present, captured_at)
+                return
             request = self._capture_request
             if request is None or captured_at < request["countdown_end"]:
                 return
@@ -269,6 +311,25 @@ class CameraWorker(QThread):
             "hand_presence_ratio": request["hand_frames"] / len(frames),
             "tracked_seconds": tracked_seconds,
         })
+
+    def _append_recognition_frame(
+        self, feature: np.ndarray, hand_present: bool, captured_at: float
+    ) -> None:
+        # The caller holds the lock. Acquisition times keep delayed callbacks
+        # from the previous attempt out of a new recognition session.
+        started_at = self._recognition_started_at
+        frames = self._recognition_frames
+        if started_at is None or captured_at < started_at:
+            return
+        if frames:
+            gap = captured_at - frames[-1][0]
+            if gap <= 0:
+                return
+            if gap > CAPTURE_SECONDS / 2:
+                frames.clear()
+        while frames and captured_at - frames[0][0] > CAPTURE_SECONDS:
+            frames.popleft()
+        frames.append((captured_at, feature, hand_present))
 
     def run(self) -> None:
         missing_models = [

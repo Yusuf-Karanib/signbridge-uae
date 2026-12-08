@@ -69,8 +69,8 @@ The exact checklist is in `docs/TEST_PLAN.md`.
 ## How it works
 
 1. MediaPipe Gesture Recognizer tracks up to two hands for a steadier preview.
-2. During a sign recording, MediaPipe Holistic also finds hand and upper-body points.
-3. SignBridge records a 1.8-second sequence of those points.
+2. While watching or making a timed recording, MediaPipe Holistic also finds hand and upper-body points.
+3. In **Recognize**, press **Start recognition** and sign when you are ready. The app checks recent frames until two confident checks agree, or you press **Stop recognition**. The agent, training and final test use timed recordings.
 4. The sequence is resized to 32 time steps and includes movement speed.
 5. An ASL classifier is trained from the saved landmark sequences.
 6. Low-confidence results are rejected instead of guessed.
